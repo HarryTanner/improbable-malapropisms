@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +48,18 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+q")
             await pilot.pause()
             self.assertFalse(app.is_running)
+
+    async def test_saving_without_a_file_name_makes_one(self):
+        folder = self.path.parent
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder)
+        app = m.make_editor(FakeModel)
+        async with app.run_test() as pilot:
+            await self.settle(app, pilot)
+            await pilot.press(*"Hi", "ctrl+s")
+            await pilot.press("ctrl+s")
+        (saved,) = folder.glob("writing-*.txt")
+        self.assertEqual(saved.read_text(encoding="utf-8"), "Hi")
 
     async def test_opens_a_file_and_scores_up_to_the_cursor(self):
         self.path.write_text("One. Two three.\n", encoding="utf-8")

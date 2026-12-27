@@ -1,8 +1,11 @@
 """Score how improbable your writing is, offline.
 
-    python malapropisms.py download        # once, needs the internet
-    python malapropisms.py write story.txt # scores appear as you type
+    python malapropisms.py write           # scores appear as you type
+    python malapropisms.py write story.txt # the same, opening or naming a file
     python malapropisms.py score story.txt # print every score in a file
+
+The first run downloads the model, which needs the internet. After that
+everything works offline. "python malapropisms.py download" fetches it early.
 
 Scores run from 0 to 100. Lower means more improbable. A word's score is its
 probability given the text before it. A sentence or paragraph score is the
@@ -11,6 +14,7 @@ geometric mean of its word scores.
 
 import argparse
 import bisect
+import datetime
 import hashlib
 import math
 import os
@@ -284,7 +288,7 @@ def panel(paragraphs):
     return f"{totals}\n\n{words}"
 
 
-def make_editor(load_model, path, model_name=""):
+def make_editor(load_model, path=None, model_name=""):
     """Build the terminal editor. load_model() is called in the background."""
     from textual.app import App
     from textual.binding import Binding
@@ -302,7 +306,8 @@ def make_editor(load_model, path, model_name=""):
         ]
 
         def compose(self):
-            text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+            exists = path is not None and path.exists()
+            text = path.read_text(encoding="utf-8-sig") if exists else ""
             self.saved_text = text
             yield Header()
             yield TextArea(text, soft_wrap=True)
@@ -314,7 +319,9 @@ def make_editor(load_model, path, model_name=""):
             self.busy = True
             self.scored = None
             self.quit_warned = False
-            self.sub_title = f"{path.name} · {model_name}"
+            self.path = path
+            name = path.name if path else "new text"
+            self.sub_title = f"{name} · {model_name}"
             self.saved_text = self.query_one(TextArea).text
             self.query_one(TextArea).focus()
             self.run_worker(self.load, thread=True)
@@ -374,16 +381,21 @@ def make_editor(load_model, path, model_name=""):
 
         def action_save(self):
             text = self.query_one(TextArea).text
-            partial = path.with_name(path.name + ".part")
+            if self.path is None:
+                # Named by the time, so it does not overwrite earlier writing.
+                now = datetime.datetime.now()
+                self.path = Path(f"writing-{now:%Y-%m-%d-%H%M%S}.txt")
+                self.sub_title = f"{self.path.name} · {model_name}"
+            partial = self.path.with_name(self.path.name + ".part")
             try:
                 partial.write_text(text, encoding="utf-8")
-                os.replace(partial, path)
+                os.replace(partial, self.path)
             except OSError as error:
                 self.notify(f"Not saved: {error}", severity="error", markup=False)
                 return
             self.saved_text = text
             self.quit_warned = False
-            self.notify(f"Saved {path.name}", markup=False)
+            self.notify(f"Saved {self.path.name}", markup=False)
 
         def action_leave(self):
             unsaved = self.query_one(TextArea).text != self.saved_text
@@ -399,11 +411,21 @@ def make_editor(load_model, path, model_name=""):
     return Editor()
 
 
+def show_progress(blocks, block_size, total):
+    if total > 0:
+        percent = min(100, blocks * block_size * 100 // total)
+        print(f"\r{percent}% of {total / 1e6:.0f} MB", end="", flush=True)
+
+
 def download(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".part")
-    print(f"Downloading the model to {path} ...")
-    urllib.request.urlretrieve(MODEL_URL, partial)
+    print(f"Downloading the model to {path} (only needed once) ...")
+    try:
+        urllib.request.urlretrieve(MODEL_URL, partial, show_progress)
+    except OSError as error:
+        sys.exit(f"\nDownload failed: {error}\nCheck your connection and try again.")
+    print()
     with partial.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     if digest != MODEL_SHA256:
@@ -413,13 +435,22 @@ def download(path):
     print("Done. Scoring now works offline.")
 
 
+def ensure_model(path):
+    """Fetch the default model if it is missing."""
+    if path.is_file():
+        return
+    if path != DEFAULT_MODEL:
+        sys.exit(f"No model at {path}.")
+    download(path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("download", help="fetch the model (once)")
     writing = commands.add_parser("write", help="edit a file with live scores")
-    writing.add_argument("file", type=Path)
+    writing.add_argument("file", type=Path, nargs="?")
     scoring = commands.add_parser("score", help="score a text file")
     scoring.add_argument("file", type=Path)
     args = parser.parse_args(argv)
@@ -427,12 +458,13 @@ def main(argv=None):
     if args.command == "download":
         download(args.model)
         return
-    if not args.model.is_file():
-        sys.exit(f"No model at {args.model}. Run: python malapropisms.py download")
     if args.command == "write":
+        ensure_model(args.model)
         make_editor(lambda: LlamaModel(args.model), args.file, args.model.stem).run()
         return
-    paragraphs = score(args.file.read_text(encoding="utf-8-sig"), LlamaModel(args.model))
+    text = args.file.read_text(encoding="utf-8-sig")
+    ensure_model(args.model)
+    paragraphs = score(text, LlamaModel(args.model))
     print(report(paragraphs) if paragraphs else "No words to score.")
 
 
