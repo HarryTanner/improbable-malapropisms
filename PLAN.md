@@ -5,8 +5,8 @@ Status: proposal. No app code has been written yet.
 ## What we are building
 
 A Python script that runs a small language model on your own computer. As you
-type, it shows a probability score for each word, judged against everything
-written before it. **Lower means more improbable.** It does not show or suggest
+type, it shows a probability score for each word, sentence and paragraph, judged
+against everything written before it. **Lower means more improbable.** It does not show or suggest
 next words.
 
 Three rules:
@@ -22,7 +22,7 @@ Three rules:
     ┌ Your writing (type here) ────────────────────────┐
     │ The battle had begun. Across the field drifted   │
     ├──────────────────────────────────────────────────┤
-    │ drifted: 0.8        field: 4.2        the: 31    │
+    │ word: 0.8     sentence: 9.5     paragraph: 14    │
     └──────────────────────────────────────────────────┘
 
 The figures are invented to show the layout. Text can be opened from and saved
@@ -35,6 +35,14 @@ score is the product over its tokens, as a percentage:
 
     S = 100 x P(token 1 | text before) x P(token 2 | text before) x ...
 
+A sentence or paragraph score is the geometric mean of its word probabilities,
+so a longer passage does not score lower just for being longer:
+
+    S = 100 x (P(w1) x P(w2) x ... x P(wW)) ^ (1/W)
+
+A paragraph score is taken over all its words, not by averaging its sentence
+scores. A blank line ends a paragraph.
+
 - S runs from 0 to 100. Lower means more improbable.
 - Many words score far below 1, so show two significant figures (0.0042, not
   0.00).
@@ -42,6 +50,14 @@ score is the product over its tokens, as a percentage:
   is not scored.
 - The score belongs to one model. Show the model name beside saved scores.
 - Editing earlier text changes the context, so later words are scored again.
+
+## How the script runs
+
+1. Load the model from a file on your computer.
+2. You type. Finishing a word triggers scoring.
+3. The model reads only the new text and records the probability of each token.
+4. Tokens are grouped back into words, and words into sentences and paragraphs.
+5. The three scores on screen update.
 
 ## Choices
 
@@ -78,10 +94,10 @@ Each one is usable or testable on its own.
 
 | # | Deliverable | Done when |
 |---|---|---|
-| 1 | The score function, tested with made-up probabilities | Words made of several tokens score correctly |
-| 2 | `python malapropisms.py score file.txt` prints a score per word | In "I'm thirsty, I'd like a glass of ...", "gravel" scores far lower than "water" |
+| 1 | The score function, tested with made-up probabilities | Word, sentence and paragraph scores are correct, including words made of several tokens |
+| 2 | `python malapropisms.py score file.txt` prints word, sentence and paragraph scores | In "I'm thirsty, I'd like a glass of ...", "gravel" scores far lower than "water" |
 | 3 | Check scores on real prose | Scores on known passages look sensible to a writer |
-| 4 | Live terminal editor with word scores, open and save | Typing a paragraph has no visible lag on the target computer |
+| 4 | Live terminal editor with all three scores, open and save | Typing a paragraph has no visible lag on the target computer |
 | 5 | Setup: `download` command, install notes, offline check | A fresh machine works with the network switched off |
 | 6 | Try it on real drafts, including the battle scene | Display and model choice are adjusted from what writers find |
 
