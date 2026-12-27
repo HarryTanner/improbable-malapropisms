@@ -102,23 +102,10 @@ what it asks of a writer reasonable?
 Both candidate models are published under Apache 2.0. Check each model card
 before release.
 
-## The score
+## Known distortions
 
-For a word made of one or more tokens, given all the text before it:
-
-    surprisal (bits) = - sum of log2 P(token | everything before it)
-
-- Show bits and the plainer "1 in N".
-- Score a word only once it is finished (space or punctuation), so half-typed
-  words do not flash as wildly improbable.
-- Sentence score: mean bits per word, with the spikiest words listed. A mean
-  alone hides one brilliant word in a plain sentence.
-- Colour bands: set them from real prose, not guesses. Run a few public-domain
-  passages through the model and use percentiles.
-- The score belongs to one model. Show the model name beside saved scores.
-
-Known distortions, to state in the README: typos, names and invented words score
-as very improbable. Famous quotations score as very predictable.
+To state in the README: typos, names and invented words score as very
+improbable. Famous quotations score as very probable.
 
 ## Keeping it responsive
 
