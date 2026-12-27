@@ -1,3 +1,4 @@
 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 --prefer-binary
 llama-cpp-python==0.3.38
+textual==8.2.8

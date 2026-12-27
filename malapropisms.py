@@ -1,7 +1,8 @@
 """Score how improbable your writing is, offline.
 
     python malapropisms.py download        # once, needs the internet
-    python malapropisms.py score story.txt # works with the network off
+    python malapropisms.py write story.txt # scores appear as you type
+    python malapropisms.py score story.txt # print every score in a file
 
 Scores run from 0 to 100. Lower means more improbable. A word's score is its
 probability given the text before it. A sentence or paragraph score is the
@@ -9,6 +10,7 @@ geometric mean of its word scores.
 """
 
 import argparse
+import bisect
 import hashlib
 import math
 import os
@@ -31,6 +33,7 @@ WORD = re.compile(r"\d+(?:[.,]\d+)+|\w+(?:['’\-]\w+)*")
 SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)\]]*(?=\s|$)")
 ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "prof", "st", "e.g", "i.e", "vs"}
 PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n\s*")
+UNFINISHED_WORD = re.compile(r"(?:\w+['’\-])*\w+['’\-]?\Z")
 
 
 @dataclass
@@ -98,10 +101,11 @@ def word_logprobs(text, model):
         raise ValueError("The model's tokens do not add back up to the text.")
     logprobs = model.logprobs([model.start_token] + ids)
 
-    spans = []
+    spans, chars, position = [], 0, 0
     for w in words:
-        start = len(text[: w.start].encode("utf-8"))
-        spans.append((start, start + len(w.text.encode("utf-8"))))
+        position += len(text[chars : w.start].encode("utf-8"))
+        chars = w.start
+        spans.append((position, position + len(w.text.encode("utf-8"))))
 
     offset, next_word = 0, 0
     for piece, logprob in zip(pieces, logprobs):
@@ -120,11 +124,16 @@ def score(text, model):
     """Return the paragraphs of text, each with its sentences and words."""
     text = normalise(text)
     words = word_logprobs(text, model)
+    starts = [w.start for w in words]
+
+    def between(start, end):
+        return words[bisect.bisect_left(starts, start) : bisect.bisect_left(starts, end)]
+
     paragraphs, offset = [], 0
     for block in text.split("\n\n"):
         sentences = []
         for start, end in sentence_spans(block):
-            inside = [w for w in words if offset + start <= w.start < offset + end]
+            inside = between(offset + start, offset + end)
             if inside:
                 sentences.append(Passage(block[start:end].strip(), inside, []))
         if sentences:
@@ -148,14 +157,45 @@ class LlamaModel:
         self.n_ctx = n_ctx
         bos = self.llama.token_bos()
         self.start_token = bos if bos >= 0 else self.llama.token_eos()
+        self._pieces = {}
+        self._forget()
+
+    def _forget(self):
+        self._ids = []  # the last text scored
+        self._results = []  # and its log probabilities
+        # The model's memory holds _ids[_first : _first + _held].
+        self._first = self._held = 0
 
     def tokenize(self, data):
         return self.llama.tokenize(data, add_bos=False, special=False)
 
     def piece(self, token):
-        return self.llama.detokenize([token])
+        if token not in self._pieces:
+            self._pieces[token] = self.llama.detokenize([token])
+        return self._pieces[token]
 
     def logprobs(self, ids):
+        """Return a log probability for each of ids[1:].
+
+        Work done for the unchanged start of the previous call is reused.
+        """
+        same = 0
+        for old, new in zip(self._ids, ids):
+            if old != new:
+                break
+            same += 1
+        keep = max(0, min(same, len(ids)) - 1)
+        results = self._results[:keep]
+        try:
+            self._extend(ids, results)
+        except BaseException:
+            self._forget()
+            raise
+        self._ids, self._results = list(ids), results
+        return list(results)
+
+    def _extend(self, ids, results):
+        """Append the missing log probabilities to results."""
         import numpy as np
 
         # Llama's own logits_all option keeps every output for every position,
@@ -163,30 +203,38 @@ class LlamaModel:
         # token instead. This uses private attributes, so the version is pinned.
         ctx, batch = self.llama._ctx, self.llama._batch
         n_vocab = self.llama.n_vocab()
-        result = []
-        ctx.kv_cache_seq_rm(-1, 0, -1)
-        position = 0  # tokens held in the model's memory
-        for i in range(0, len(ids) - 1, self.BATCH):
+        start = len(results)
+        if start == len(ids) - 1:
+            return
+        if self._first <= start <= self._first + self._held:
+            self._held = start - self._first
+            ctx.kv_cache_seq_rm(-1, self._held, -1)
+        else:
+            self._refill(ids, start)
+        for i in range(start, len(ids) - 1, self.BATCH):
             chunk = ids[i : min(i + self.BATCH, len(ids) - 1)]
-            if position + len(chunk) > self.n_ctx:
-                # Memory is full: start again from the last half window.
-                ctx.kv_cache_seq_rm(-1, 0, -1)
-                recent = ids[max(0, i - self.n_ctx // 2) : i]
-                for j in range(0, len(recent), self.BATCH):
-                    part = recent[j : j + self.BATCH]
-                    batch.set_batch(part, j, False)
-                    ctx.decode(batch)
-                position = len(recent)
-            batch.set_batch(chunk, position, True)
+            if self._held + len(chunk) > self.n_ctx:
+                self._refill(ids, i)
+            batch.set_batch(chunk, self._held, True)
             ctx.decode(batch)
+            self._held += len(chunk)
             for k in range(len(chunk)):
                 logits = np.ctypeslib.as_array(ctx.get_logits_ith(k), shape=(n_vocab,))
                 logits = logits.astype(np.float64)
                 top = logits.max()
                 total = top + math.log(np.exp(logits - top).sum())
-                result.append(float(logits[ids[i + k + 1]] - total))
-            position += len(chunk)
-        return result
+                results.append(float(logits[ids[i + k + 1]] - total))
+
+    def _refill(self, ids, end):
+        """Fill memory with the half window of tokens before ids[end]."""
+        ctx, batch = self.llama._ctx, self.llama._batch
+        ctx.kv_cache_seq_rm(-1, 0, -1)
+        self._first = max(0, end - self.n_ctx // 2)
+        recent = ids[self._first : end]
+        for j in range(0, len(recent), self.BATCH):
+            batch.set_batch(recent[j : j + self.BATCH], j, False)
+            ctx.decode(batch)
+        self._held = len(recent)
 
 
 def format_score(value):
@@ -209,6 +257,148 @@ def report(paragraphs):
     return "\n".join(lines)
 
 
+def finished_text(before_cursor):
+    """Drop the word still being typed."""
+    return UNFINISHED_WORD.sub("", before_cursor)
+
+
+def panel(paragraphs):
+    """The three scores, then each word of the latest sentence."""
+    if not paragraphs:
+        return "Scores appear when you finish a word."
+    paragraph = paragraphs[-1]
+    sentence = paragraph.sentences[-1]
+    word = sentence.words[-1]
+    totals = "     ".join(
+        f"{name}: {format_score(item.score)}"
+        for name, item in (
+            ("word", word),
+            ("sentence", sentence),
+            ("paragraph", paragraph),
+        )
+    )
+    # Newest first, so the latest words stay visible in a small window.
+    words = "  ·  ".join(
+        f"{w.text} {format_score(w.score)}" for w in reversed(sentence.words)
+    )
+    return f"{totals}\n\n{words}"
+
+
+def make_editor(load_model, path, model_name=""):
+    """Build the terminal editor. load_model() is called in the background."""
+    from textual.app import App
+    from textual.binding import Binding
+    from textual.widgets import Footer, Header, Static, TextArea
+
+    class Editor(App):
+        TITLE = "Improbable Malapropisms"
+        CSS = """
+        TextArea { height: 1fr; }
+        #scores { height: 8; border: round $accent; padding: 0 1; }
+        """
+        BINDINGS = [
+            Binding("ctrl+s", "save", "Save", priority=True),
+            Binding("ctrl+q", "leave", "Quit", priority=True),
+        ]
+
+        def compose(self):
+            text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+            self.saved_text = text
+            yield Header()
+            yield TextArea(text, soft_wrap=True)
+            yield Static("Loading the model ...", id="scores", markup=False)
+            yield Footer()
+
+        def on_mount(self):
+            self.model = None
+            self.busy = True
+            self.scored = None
+            self.quit_warned = False
+            self.sub_title = f"{path.name} · {model_name}"
+            self.saved_text = self.query_one(TextArea).text
+            self.query_one(TextArea).focus()
+            self.run_worker(self.load, thread=True)
+
+        def load(self):
+            try:
+                model = load_model()
+            except Exception as error:
+                self.call_from_thread(self.say, f"Could not load the model: {error}")
+            else:
+                self.call_from_thread(self.loaded, model)
+
+        def loaded(self, model):
+            self.model = model
+            self.busy = False
+            self.rescore()
+
+        def say(self, message):
+            self.query_one("#scores", Static).update(message)
+
+        def on_text_area_changed(self):
+            self.quit_warned = False
+            self.rescore()
+
+        def on_text_area_selection_changed(self):
+            self.rescore()
+
+        def target(self):
+            area = self.query_one(TextArea)
+            return finished_text(
+                area.document.get_text_range((0, 0), area.cursor_location)
+            )
+
+        def rescore(self):
+            # One scoring job at a time: the model is not safe to share. When it
+            # ends, it starts again if the text has moved on.
+            if self.busy:
+                return
+            text = self.target()
+            if text == self.scored:
+                return
+            self.busy = True
+            self.run_worker(lambda: self.work(text), thread=True)
+
+        def work(self, text):
+            try:
+                message = panel(score(text, self.model))
+            except Exception as error:
+                message = f"Could not score this text: {error}"
+            self.call_from_thread(self.show, text, message)
+
+        def show(self, text, message):
+            self.say(message)
+            self.scored = text
+            self.busy = False
+            self.rescore()
+
+        def action_save(self):
+            text = self.query_one(TextArea).text
+            partial = path.with_name(path.name + ".part")
+            try:
+                partial.write_text(text, encoding="utf-8")
+                os.replace(partial, path)
+            except OSError as error:
+                self.notify(f"Not saved: {error}", severity="error", markup=False)
+                return
+            self.saved_text = text
+            self.quit_warned = False
+            self.notify(f"Saved {path.name}", markup=False)
+
+        def action_leave(self):
+            unsaved = self.query_one(TextArea).text != self.saved_text
+            if unsaved and not self.quit_warned:
+                self.quit_warned = True
+                self.notify(
+                    "Unsaved changes. Ctrl+S saves; Ctrl+Q again quits without saving.",
+                    severity="warning",
+                )
+                return
+            self.exit()
+
+    return Editor()
+
+
 def download(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".part")
@@ -228,6 +418,8 @@ def main(argv=None):
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("download", help="fetch the model (once)")
+    writing = commands.add_parser("write", help="edit a file with live scores")
+    writing.add_argument("file", type=Path)
     scoring = commands.add_parser("score", help="score a text file")
     scoring.add_argument("file", type=Path)
     args = parser.parse_args(argv)
@@ -237,6 +429,9 @@ def main(argv=None):
         return
     if not args.model.is_file():
         sys.exit(f"No model at {args.model}. Run: python malapropisms.py download")
+    if args.command == "write":
+        make_editor(lambda: LlamaModel(args.model), args.file, args.model.stem).run()
+        return
     paragraphs = score(args.file.read_text(encoding="utf-8-sig"), LlamaModel(args.model))
     print(report(paragraphs) if paragraphs else "No words to score.")
 

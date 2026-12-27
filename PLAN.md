@@ -1,6 +1,6 @@
 # Build plan
 
-Status: the scorer for text files (milestones 1 and 2) is built. The live editor is not.
+Status: the scorer and the live terminal editor (milestones 1, 2 and 4) are built.
 
 ## What we are building
 
