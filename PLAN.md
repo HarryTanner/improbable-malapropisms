@@ -1,6 +1,6 @@
 # Build plan
 
-Status: proposal. No app code has been written yet.
+Status: the scorer for text files (milestones 1 and 2) is built. The live editor is not.
 
 ## What we are building
 
