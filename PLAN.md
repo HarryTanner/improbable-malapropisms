@@ -5,23 +5,24 @@ Status: proposal. No app code has been written yet.
 ## What we are building
 
 A Python script that runs a small language model on your own computer. As you
-type, it shows one probability score for each sentence, judged against
-everything written before it. **Lower means more improbable, and the writer aims
-low.** It does not show or suggest next words.
+type, it shows a probability score for each word, judged against everything
+written before it. **Lower means more improbable.** It does not show or suggest
+next words.
 
 Three rules:
 
 1. **Offline.** After a one-time model download, nothing leaves the machine.
 2. **The model never writes for you.**
-3. **A low score is a prompt to think, not proof of good writing.** Nonsense
-   scores low too. Only the writer can judge whether an image is really seen.
+3. **The score is a heuristic, not a target to chase.** Chasing low scores
+   trends towards nonsense. The aim is improbable words that still carry viable
+   ideas, and only the writer can judge that.
 
 ## What the writer sees
 
     ┌ Your writing (type here) ────────────────────────┐
     │ The battle had begun. Across the field drifted   │
     ├──────────────────────────────────────────────────┤
-    │ this sentence: 9.5        previous: 16.8         │
+    │ drifted: 0.8        field: 4.2        the: 31    │
     └──────────────────────────────────────────────────┘
 
 The figures are invented to show the layout. Text can be opened from and saved
@@ -29,65 +30,18 @@ to a plain `.txt` or `.md` file.
 
 ## The score
 
-Designed backwards, from the number the writer should see to what the model has
-to supply.
+The model gives each token a probability given all the text before it. A word's
+score is the product over its tokens, as a percentage:
 
-**What it must do**
+    S = 100 x P(token 1 | text before) x P(token 2 | text before) x ...
 
-- Go down as the wording becomes more improbable.
-- Not fall just because a sentence is longer.
-- Depend on everything written before the sentence.
-- Stay steady enough to read while the sentence is being typed.
-- Not let one typo decide the result.
-
-**1. Each word.** The model gives each token a probability given all the text
-before it. A word's surprisal is the sum over its tokens:
-
-    h_w = - sum of ln P(token | everything before it)
-
-**2. Each sentence.** Multiplying word probabilities gives the probability of
-the sentence, but it shrinks with every word, so long sentences would win
-automatically. Take the geometric mean per word instead:
-
-    S = 100 x (P(w1) x P(w2) x ... x P(wW)) ^ (1/W)
-
-S runs from 0 to 100 and reads as "the probability of a typical word here".
-
-Example with invented probabilities: four words at 0.5, 0.2, 0.02 and 0.4 give
-S = 16.8. Make the third word ten times less likely and S = 9.5.
-
-**3. Two corrections.** A limit `c` on any one word, so a typo cannot swamp the
-sentence. A weight of `m` imaginary ordinary words, so the score does not swing
-wildly on the first word or two:
-
-    H = ( sum of min(h_w, c)  +  m x h0 ) / ( W + m )
-    S = 100 x exp(-H)
-
-`h0` is the average word surprisal of ordinary prose.
-
-| Setting | Starting guess | How to fix it |
-|---|---|---|
-| `c` | 13.8 (a one in a million word) | Check against real typos and rare names |
-| `m` | 3 words | Watch how much the live score jumps |
-| `h0` | not guessed | Measure on public-domain prose with the chosen model |
-
-**4. Working backwards from a target.** To finish a sentence at a target score
-S*, its average must reach H* = -ln(S* / 100). After W words, the next word
-needs
-
-    h_next >= H* x (W + 1 + m) - (sum so far) - m x h0
-
-A result of zero or less means any word will do. A result above `c` means one
-word cannot get there. This lets us test the settings: for a chosen target, is
-what it asks of a writer reasonable?
-
-**When it updates**
-
-- After each finished word (space or punctuation). A half-typed word is not
-  scored.
+- S runs from 0 to 100. Lower means more improbable.
+- Many words score far below 1, so show two significant figures (0.0042, not
+  0.00).
+- A word is scored once it is finished (space or punctuation). A half-typed word
+  is not scored.
 - The score belongs to one model. Show the model name beside saved scores.
-- Editing an earlier sentence changes the context, so later sentences are
-  scored again.
+- Editing earlier text changes the context, so later words are scored again.
 
 ## Choices
 
@@ -124,12 +78,12 @@ Each one is usable or testable on its own.
 
 | # | Deliverable | Done when |
 |---|---|---|
-| 1 | The score function, tested with made-up probabilities | It meets the five requirements above |
-| 2 | `python malapropisms.py score file.txt` prints a score per sentence | In "I'm thirsty, I'd like a glass of ...", "gravel" scores far lower than "water" |
-| 3 | `h0`, `c` and `m` set from real prose | Scores on known passages look sensible to a writer |
-| 4 | Live editor with sentence scores, open and save | Typing a paragraph has no visible lag on the target computer |
+| 1 | The score function, tested with made-up probabilities | Words made of several tokens score correctly |
+| 2 | `python malapropisms.py score file.txt` prints a score per word | In "I'm thirsty, I'd like a glass of ...", "gravel" scores far lower than "water" |
+| 3 | Check scores on real prose | Scores on known passages look sensible to a writer |
+| 4 | Live terminal editor with word scores, open and save | Typing a paragraph has no visible lag on the target computer |
 | 5 | Setup: `download` command, install notes, offline check | A fresh machine works with the network switched off |
-| 6 | Try it on real drafts, including the battle scene | Settings and model choice are adjusted from what writers find |
+| 6 | Try it on real drafts, including the battle scene | Display and model choice are adjusted from what writers find |
 
 ## Testing
 
@@ -153,6 +107,4 @@ Each one is usable or testable on its own.
 ## Questions for you
 
 1. Which computer and operating system should this run well on?
-2. Is 0 to 100, low being the aim, the scale you want?
-3. Is a terminal window acceptable, or do your writers need a desktop window?
-4. Is English enough to start with?
+2. Is English enough to start with?
